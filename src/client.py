@@ -1,3 +1,4 @@
+import contextlib
 import json
 import logging
 import os
@@ -8,7 +9,7 @@ from email import encoders
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from typing import Dict, List, Union
+from typing import Dict, Iterator, List, Union
 
 import msal
 import socks
@@ -179,27 +180,57 @@ class SMTPClient:
             server.login(self.sender_email_address, self.password)
         logging.info("Connection to SMTP without login")
 
+    @contextlib.contextmanager
+    def _smtp_session_errors_as_user_exception(self) -> Iterator[None]:
+        """
+        Re-raise "no SMTP session" failures from the connection setup as UserException.
+
+        smtplib only builds a socket in its constructor when a host is actually provided;
+        with a blank/missing host the object is created without connecting and the first
+        protocol command (STARTTLS / EHLO / AUTH) fails with
+        SMTPServerDisconnected("please run connect() first"). That escaped as an unhandled
+        exception, so the job died with an opaque internal error (exit 2) even though the
+        cause is a configuration value only the user can fix. Surfacing it as UserException
+        makes the job exit 1 with an actionable message. The job still fails either way.
+        """
+        try:
+            yield
+        except smtplib.SMTPServerDisconnected as exc:
+            if not self.server_host:
+                raise UserException(
+                    "The SMTP server host is not set in the component configuration, so no connection was ever "
+                    f"opened ({exc}). Fill in the SMTP server host and port and run the job again."
+                ) from exc
+            raise UserException(
+                f"Could not open an SMTP session with the server '{self.server_host}:{self.server_port}' ({exc}). "
+                "Check that the SMTP server host and port are set correctly in the component configuration, "
+                "or retry the job if the server dropped the connection."
+            ) from exc
+
     def _init_unencrypted_smtp_server(self) -> None:
-        server = smtplib.SMTP(self.server_host, self.server_port)
-        self._login(server)
-        self.smtp_server = server
+        with self._smtp_session_errors_as_user_exception():
+            server = smtplib.SMTP(self.server_host, self.server_port)
+            self._login(server)
+            self.smtp_server = server
 
     def _send_email_via_unencrypted_server(self, email: MIMEMultipart, **kwargs) -> None:
         self.smtp_server.send_message(email)
 
     def _init_tls_smtp_server(self) -> None:
-        server = smtplib.SMTP(self.server_host, self.server_port)
-        server.starttls()
-        self._login(server)
-        self.smtp_server = server
+        with self._smtp_session_errors_as_user_exception():
+            server = smtplib.SMTP(self.server_host, self.server_port)
+            server.starttls()
+            self._login(server)
+            self.smtp_server = server
 
     def _send_email_via_tls_server(self, email: MIMEMultipart, **kwargs) -> None:
         self.smtp_server.send_message(email)
 
     def _init_ssl_smtp_server(self) -> None:
-        server = smtplib.SMTP_SSL(host=self.server_host, port=self.server_port)
-        self._login(server)
-        self.smtp_server = server
+        with self._smtp_session_errors_as_user_exception():
+            server = smtplib.SMTP_SSL(host=self.server_host, port=self.server_port)
+            self._login(server)
+            self.smtp_server = server
 
     def _send_email_via_ssl_server(self, email: MIMEMultipart, **kwargs) -> None:
         self.smtp_server.send_message(email)
