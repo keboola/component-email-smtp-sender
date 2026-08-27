@@ -35,9 +35,27 @@ def _disconnected() -> smtplib.SMTPServerDisconnected:
     return smtplib.SMTPServerDisconnected("please run connect() first")
 
 
-def test_blank_host_raises_user_exception_for_tls():
-    """A blank host makes STARTTLS fail with 'please run connect() first' -> UserException."""
-    client = _make_client("TLS")
+@pytest.mark.parametrize("connection_protocol", ["TLS", "Unencrypted", "SSL"])
+def test_blank_host_raises_user_exception_without_mocking_smtplib(connection_protocol):
+    """
+    No mocks: this pins the premise of the fix.
+
+    A falsy host makes smtplib skip connect() in its constructor, so no socket is ever
+    opened and the first protocol command fails. Nothing touches the network here.
+    """
+    client = _make_client(connection_protocol, server_host="")
+
+    with pytest.raises(UserException) as exc_info:
+        client.init_smtp_server()
+
+    message = str(exc_info.value)
+    assert "please run connect() first" in message
+    assert "SMTP server host is not set" in message
+
+
+def test_disconnect_during_starttls_raises_user_exception():
+    """With a host configured, a disconnect raised from STARTTLS is reclassified too."""
+    client = _make_client("TLS", server_host="smtp.example.com")
 
     with patch("client.smtplib.SMTP") as mock_smtp:
         mock_smtp.return_value.starttls.side_effect = _disconnected()
@@ -47,12 +65,12 @@ def test_blank_host_raises_user_exception_for_tls():
 
     message = str(exc_info.value)
     assert "please run connect() first" in message
-    assert "SMTP server host and port" in message
+    assert "smtp.example.com:587" in message
 
 
-def test_blank_host_raises_user_exception_for_unencrypted():
+def test_disconnect_during_unencrypted_login_raises_user_exception():
     """The same failure on the unencrypted path (raised from AUTH) is also a UserException."""
-    client = _make_client("Unencrypted")
+    client = _make_client("Unencrypted", server_host="smtp.example.com")
 
     with patch("client.smtplib.SMTP") as mock_smtp:
         mock_smtp.return_value.login.side_effect = _disconnected()
@@ -63,9 +81,9 @@ def test_blank_host_raises_user_exception_for_unencrypted():
     assert "please run connect() first" in str(exc_info.value)
 
 
-def test_blank_host_raises_user_exception_for_ssl():
+def test_disconnect_during_ssl_login_raises_user_exception():
     """The same failure on the SSL path (raised from AUTH) is also a UserException."""
-    client = _make_client("SSL")
+    client = _make_client("SSL", server_host="smtp.example.com")
 
     with patch("client.smtplib.SMTP_SSL") as mock_smtp_ssl:
         mock_smtp_ssl.return_value.login.side_effect = _disconnected()

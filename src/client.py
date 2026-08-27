@@ -9,7 +9,7 @@ from email import encoders
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
-from typing import Dict, List, Union
+from typing import Dict, Iterator, List, Union
 
 import msal
 import socks
@@ -181,7 +181,7 @@ class SMTPClient:
         logging.info("Connection to SMTP without login")
 
     @contextlib.contextmanager
-    def _smtp_session_errors_as_user_exception(self):
+    def _smtp_session_errors_as_user_exception(self) -> Iterator[None]:
         """
         Re-raise "no SMTP session" failures from the connection setup as UserException.
 
@@ -196,6 +196,11 @@ class SMTPClient:
         try:
             yield
         except smtplib.SMTPServerDisconnected as exc:
+            if not self.server_host:
+                raise UserException(
+                    "The SMTP server host is not set in the component configuration, so no connection was ever "
+                    f"opened ({exc}). Fill in the SMTP server host and port and run the job again."
+                ) from exc
             raise UserException(
                 f"Could not open an SMTP session with the server '{self.server_host}:{self.server_port}' ({exc}). "
                 "Check that the SMTP server host and port are set correctly in the component configuration, "
